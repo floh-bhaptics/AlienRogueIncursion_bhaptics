@@ -18,7 +18,7 @@ and in `ue4ss\Mods\mods.txt`, set everything except `AlienRogueIncursion_bhaptic
 ## Supported effects
 - **Guns:** recoil, one- and two-handed, reloading, a warning when the magazine runs low
 - **Plasma torch:** its own effect on the arm while it burns
-- **Crouching, doors:** crouching and standing up, pulling a door handle
+- **Crouching, doors, ladders:** crouching and standing up, pulling a door handle, being pulled up at the top of a ladder
 - **The crash at the start:** the asteroid hit and the crash into the station
 - **Camera shakes:** when the game shakes the camera
 - **Controller rumble:** a mild effect on the hand for every small interaction the game rumbles the controller for, and when a hand bumps into something

@@ -16,6 +16,7 @@ Information for developers. To install the mod, see [README.md](README.md).
 | `recoil_l`, `recoil_r` | Gun fired with one hand on it | revolver / shotgun 1.0, pistol 0.7, pulse rifle 0.6, smartgun 0.5 | – |
 | `recoiltwohanded_l`, `recoiltwohanded_r` | Gun fired with both hands on it | as above, × 0.6 for the supporting hand | – |
 | `torch_l`, `torch_r` | Plasma torch burning; repeats about every 250 ms and is stopped 350 ms after the last shot | 1.0 (0.6 for a supporting hand) | – |
+| `laddermantle` | The game pulls the player up over the top of a ladder or a ledge (`BP_PlayerPawn_VR:OnStartMantle`) | 1.0 | – |
 | `crouch`, `uncrouch` | Crouching / standing up with the crouch button | 1.0 | – |
 | `dooropen_l`, `dooropen_r` | Door handle pulled down, on the hand holding it | 1.0 | – |
 | `shipimpact` | Crash sequence at the start: the asteroid hits the ship (`Ship_Motion2` director, `OnHitEvent`) | 1.0 | – |
@@ -82,7 +83,7 @@ Hooks are registered only once per game start. UE4SS finds them by the function'
 - **Recoil:** the `Fire` event of `BP_Weapon_Base` (all guns), plus the own fire events of the shotgun and pulse rifle. The hands holding the gun come from each hand's `SVRInteractorHand.CurrentGripData`; with two hands, the trigger hand is the gun's `UserMode.PrimaryInitiatorHand`.
 - **Reload and low ammo:** the ammo count of `SVRAmmoSlot_Primary` of the guns in the player's hands, checked every 50 ms (reload) and right after each shot (low ammo).
 - **Holsters:** `UserMode.bIsHolstered` of every item that was in a hand or is in a holster, checked every 50 ms. There is no event for it. The med injector is swapped for a new object at its slot, so for it a holstered injector disappearing as a hand grabs one counts as taking it out, and a new holstered injector appearing after one was let go as putting it back. Ammo grabbed within 40 cm of the ammo slot counts as taken from the belt.
-- **Hand impacts:** `SVRCollisionImpactEffectComponent:OnImpact` of the pawn's two hand impact components and of the items in the player's hands, intensity by `NormalImpulse`.
+- **Hand impacts:** `SVRCollisionImpactEffectComponent:OnImpact` of the pawn's two hand impact components and of the items in the player's hands, intensity by `NormalImpulse`. Both hand components get every hit of the player's body, so each hit is handled once and `Hit.MyBoneName` decides the hand; hits on other bones are ignored. Contact lasting longer than 600 ms (leaning on something) goes quiet until it stops for 400 ms.
 - **Item shelf:** `GA_OpenItemShelf_Left/_Right` (hand), `BP_InGameHUD_VR:ShowItemShelf` (shown), `BP_GrabSlot_Equippable_ItemShelf:OnGrabbed` (taken).
 - **Torch:** the plasma torch is a gun to the game; its shots play `torch_l/_r` instead of recoil (`TOOLS` in `main.lua`).
 - **Explosions:** the damage event of `BP_BarrelExplosive` (the hit that kills it), plus watching a hit barrel for its `FireDuration` + 3 s in case it goes off on its own; `BP_Tactical_Base:PlayExplosionEffects` and `BP_Concussion_Base:OnMineExploded` for concussion grenades and mines. The grenade launcher of the pulse rifle is not covered yet.

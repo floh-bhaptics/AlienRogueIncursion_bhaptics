@@ -100,6 +100,10 @@ local IMPACT = {}
 IMPACT.MIN_IMPULSE = 50      -- weaker contacts are ignored (resting contact)
 IMPACT.FULL_IMPULSE = 2000   -- impulse for the strongest ControllerHaptic
 IMPACT.GAP = 150             -- ms between two of them on the same hand
+IMPACT.SUSTAINED = 600       -- ms: contact lasting longer than this (leaning on something) goes quiet...
+IMPACT.CONTACT_BREAK = 400   -- ...until there was no contact for this long
+IMPACT.contact = {}          -- hand -> { start, last }
+IMPACT.lastKey, IMPACT.lastAt = nil, -10000
 -- Rumbles that already have their own effect (matched against the start of the asset name)
 local CONTROLLER_HAPTIC_SKIP = {
     "HA_GunFire_",          -- recoil
@@ -1216,15 +1220,69 @@ end
 
 -- Hands and held items bumping into things. The impact component reports every hit;
 -- only the player's hand components and items in the player's hands count.
-local function OnImpact(Context, HitComponent, OtherActor, OtherComp, NormalImpulse)
+-- Bone names: is it a bone of an arm or hand, and of which side?
+local function BoneSide(bone)
+    local name = bone:lower()
+    if not (name:find("hand") or name:find("arm") or name:find("wrist") or name:find("palm")
+        or name:find("finger") or name:find("thumb") or name:find("index") or name:find("middle")
+        or name:find("ring") or name:find("pinky")) then
+        return nil, false
+    end
+    if name:find("_l$") or name:find("^l_") or name:find("left") or name:find("_l_") then return "Left", true end
+    if name:find("_r$") or name:find("^r_") or name:find("right") or name:find("_r_") then return "Right", true end
+    return nil, true
+end
+
+local function NameOf(fname)
+    local ran, text = pcall(function() return fname:ToString() end)
+    if ran and type(text) == "string" and text ~= "None" and text ~= "" then return text end
+    return nil
+end
+
+-- True while a hand has been in contact for longer than IMPACT.SUSTAINED
+local function SustainedContact(hand, now)
+    local contact = IMPACT.contact[hand]
+    if contact == nil or now - contact.last > IMPACT.CONTACT_BREAK then
+        contact = { start = now }
+        IMPACT.contact[hand] = contact
+    end
+    contact.last = now
+    return now - contact.start > IMPACT.SUSTAINED
+end
+
+local function OnImpact(Context, HitComponent, OtherActor, OtherComp, NormalImpulse, Hit)
     if playerPath == nil then return end
     local component = Get(Context)
     local path = PathOf(component)
     if path == nil then return end
-    local hand = nil
+    local impulse = ToVector(Get(NormalImpulse))
+    local strength = impulse and math.sqrt(impulse.X ^ 2 + impulse.Y ^ 2 + impulse.Z ^ 2) or 0
+    if strength < IMPACT.MIN_IMPULSE or IsDead() then return end
+    local now = NowMs()
+
+    local hand, bone = nil, nil
     if path:sub(1, #playerPath) == playerPath then
-        if path:find("LeftHandImpactComponent$") then hand = "Left"
-        elseif path:find("RightHandImpactComponent$") then hand = "Right" end
+        -- Both hand impact components get every hit of the player's body: handle it once,
+        -- and let the bone that was hit decide the hand
+        local key = string.format("%.2f", strength)
+        if IMPACT.lastKey == key and now - IMPACT.lastAt < 20 then return end
+        IMPACT.lastKey, IMPACT.lastAt = key, now
+        local hit = Get(Hit)
+        bone = hit and NameOf(hit.MyBoneName) or nil
+        if bone ~= nil then
+            local side, isArm = BoneSide(bone)
+            if not isArm then
+                if not Throttled("ImpactBodyLog", 1000) then
+                    Debug("Impact on bone %s (impulse %.0f): not a hand, ignored", bone, strength)
+                end
+                return
+            end
+            hand = side
+        end
+        if hand == nil then
+            if path:find("LeftHandImpactComponent$") then hand = "Left"
+            elseif path:find("RightHandImpactComponent$") then hand = "Right" end
+        end
     elseif heldNow.Left ~= nil or heldNow.Right ~= nil then
         local ran, owner = pcall(function() return component:GetOwner() end)
         local ownerPath = ran and PathOf(owner) or nil
@@ -1232,17 +1290,24 @@ local function OnImpact(Context, HitComponent, OtherActor, OtherComp, NormalImpu
             if heldNow.Left == ownerPath then hand = "Left" elseif heldNow.Right == ownerPath then hand = "Right" end
         end
     end
-    if hand == nil or IsDead() then return end
-    local impulse = ToVector(Get(NormalImpulse))
-    local strength = impulse and math.sqrt(impulse.X ^ 2 + impulse.Y ^ 2 + impulse.Z ^ 2) or 0
-    if strength < IMPACT.MIN_IMPULSE then return end
-    local now = NowMs()
+    if hand == nil then return end
+    if SustainedContact(hand, now) then return end
     if now - lastHandEffect[hand] < CONTROLLER_HAPTIC_QUIET then return end
     if Throttled("Impact" .. hand, IMPACT.GAP) then return end
     local share = Clamp(strength / IMPACT.FULL_IMPULSE, 0, 1)
     local intensity = CONTROLLER_HAPTIC_MIN + share * (CONTROLLER_HAPTIC_MAX - CONTROLLER_HAPTIC_MIN)
-    Debug("Impact on %s hand (impulse %.0f)", hand, strength)
+    Debug("Impact on %s hand (impulse %.0f, bone %s, hit %s)", hand, strength, tostring(bone),
+        tostring(PathOf(Get(OtherActor)) or "?"):match("[^%.:]+$") or "?")
     HandEffect("ControllerHaptic", hand, intensity)
+end
+
+-- ─── Ladder mantle ───────────────────────────────────────────────────────────
+-- At the top of a ladder (or a ledge) the game pulls the player up; the pawn
+-- gets OnStartMantle from the climb movement mode.
+
+local function OnStartMantle()
+    if Player() == nil or IsDead() or Throttled("Mantle", 1000) then return end
+    Effect("LadderMantle")
 end
 
 -- ─── Explosions ──────────────────────────────────────────────────────────────
@@ -1441,6 +1506,7 @@ local HOOKS = {
     { "/Script/SVRInteractionHaptics.SVRInteractionHapticsStatics:PlayHapticEffectForInteractor", OnPlayForInteractor },
     { "/Script/SVRInteractionHaptics.SVRInteractionHapticsStatics:PlayHapticEffectForInteractable", OnPlayForInteractable },
     { "/Script/SVRImpactEffectExtras.SVRCollisionImpactEffectComponent:OnImpact", OnImpact },
+    { "/Game/Player/BP_PlayerPawn_VR.BP_PlayerPawn_VR_C:OnStartMantle", OnStartMantle },
 
     { SHIP .. "PlayHaptics",                 OnShipHaptics },
 
