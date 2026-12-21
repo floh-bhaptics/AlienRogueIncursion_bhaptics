@@ -9,9 +9,9 @@
 local APP_ID  = "6b284fb7e496b30e88543a31"     -- from the bHaptics developer portal
 local API_KEY = "fMs0lHZ1mN7LUJSzUjX7"
 
-local MOD_VERSION = "0.3.0"   -- keep in sync with the release tag
+local MOD_VERSION = "1.0.0"   -- keep in sync with the release tag
 local MOD_TAG     = "[AlienRogueIncursion_bhaptics] "
-local DEBUG       = true      -- true: log every hook registration and every effect. Set to false for a release!
+local DEBUG       = false     -- true: log every hook registration and every effect. Set to false for a release!
 
 -- ─── Tuning ───────────────────────────────────────────────────────────────────
 
