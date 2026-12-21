@@ -89,9 +89,9 @@ local TOOL_STOP_MS = 350
 
 -- Mild ControllerHaptic_L/_R for every controller rumble of the game that has no
 -- effect of its own. Intensity: BASE times the game's scale for that rumble.
-local CONTROLLER_HAPTIC_BASE  = 0.3
-local CONTROLLER_HAPTIC_MIN   = 0.1
-local CONTROLLER_HAPTIC_MAX   = 0.5
+local CONTROLLER_HAPTIC_BASE  = 0.5
+local CONTROLLER_HAPTIC_MIN   = 0.3
+local CONTROLLER_HAPTIC_MAX   = 1.0
 local CONTROLLER_HAPTIC_GAP   = 60    -- ms between two of them on the same hand
 local CONTROLLER_HAPTIC_QUIET = 150   -- ms after another hand effect of the mod: no extra rumble
 -- Hands (and items in them) bumping into the world: the game rumbles those from C++,
