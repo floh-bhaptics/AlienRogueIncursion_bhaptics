@@ -13,8 +13,9 @@ Information for developers. To install the mod, see [README.md](README.md).
 | `impact` | Any damage | 0.4 – 1.0 by damage | angle of the attacker |
 | `death` | Player dies | 1.0 | – |
 | `heal` | Healed (med injector) | 1.0 | – |
-| `recoil_l`, `recoil_r` | Gun fired with one hand on it | revolver / shotgun 1.0, pistol 0.7, pulse rifle 0.6, smartgun 0.5, plasma torch 0.3 | – |
+| `recoil_l`, `recoil_r` | Gun fired with one hand on it | revolver / shotgun 1.0, pistol 0.7, pulse rifle 0.6, smartgun 0.5 | – |
 | `recoiltwohanded_l`, `recoiltwohanded_r` | Gun fired with both hands on it | as above, × 0.6 for the supporting hand | – |
+| `torch_l`, `torch_r` | Plasma torch burning; repeats about every 250 ms, so the pattern should be about that long | 1.0 (0.6 for a supporting hand) | – |
 | `reload_l`, `reload_r` | A round, shell or magazine goes into the gun, on the hand holding the gun | 1.0 | – |
 | `lowammo_l`, `lowammo_r` | After a shot, when less than 20 % of a magazine is left (at least the last shot, and when empty) | 1.0 | – |
 | `holsterhip_l`, `holsterhip_r` | Item put into a holster below shoulder height | 1.0 | – |
@@ -23,13 +24,14 @@ Information for developers. To install the mod, see [README.md](README.md).
 | `unholstershoulder_l`, `unholstershoulder_r` | Item taken out of a holster at shoulder height or higher | 1.0 | – |
 | `selectoropen_l`, `selectoropen_r` | Item shelf (or consumable wheel) shown over the hand | 1.0 | – |
 | `selectorselect_l`, `selectorselect_r` | Item taken from the item shelf | 1.0 | – |
+| `explosion` | Explosive barrel, concussion grenade or mine goes off within 25 m | 1.0 up to 3 m, fading to 0.3 at 25 m | angle of the explosion |
 | `facehuggerattach` | A facehugger lands on the face | 1.0 | – |
 | `facehuggeronface` | Every 1.5 s while it is on the face | 1.0 | – |
 | `facehuggerdetach` | It's gone | 1.0 | – |
 | `contraction` | Contraction in the nest, when its sequence starts | 1.0 | – |
 | `chestburst` | The chestburster in the nest shows up within 80 cm of the head (a guess, see below) | 1.0 | – |
 
-Directional patterns should be drawn on the **front** of the vest; the mod rotates them. Holster zones are told apart by the height of the item relative to the head (`SHOULDER_ABOVE`, −45 cm).
+Directional patterns should be drawn on the **front** of the vest; the mod rotates them. Holster zones are told apart by the height of the item relative to the head (`SHOULDER_ABOVE`, −45 cm). Items taken from the item shelf go back to it when let go; that plays no holster effect.
 
 ## UE4SS settings
 
@@ -73,6 +75,8 @@ Hooks are registered only once per game start. UE4SS finds them by the function'
 - **Reload and low ammo:** the ammo count of `SVRAmmoSlot_Primary` of the guns in the player's hands, checked every 50 ms (reload) and right after each shot (low ammo).
 - **Holsters:** `UserMode.bIsHolstered` of every item that was in a hand or is in a holster, checked every 50 ms. There is no event for it.
 - **Item shelf:** `GA_OpenItemShelf_Left/_Right` (hand), `BP_InGameHUD_VR:ShowItemShelf` (shown), `BP_GrabSlot_Equippable_ItemShelf:OnGrabbed` (taken).
+- **Torch:** the plasma torch is a gun to the game; its shots play `torch_l/_r` instead of recoil (`TOOLS` in `main.lua`).
+- **Explosions:** the damage event of `BP_BarrelExplosive` (the hit that kills it), plus watching a hit barrel for its `FireDuration` + 3 s in case it goes off on its own; `BP_Tactical_Base:PlayExplosionEffects` and `BP_Concussion_Base:OnMineExploded` for concussion grenades and mines. The grenade launcher of the pulse rifle is not covered yet.
 - **Damage:** the damage events of `BP_PlayerPawn_Base` and `BP_PlayerPawn_VR` (both report every hit; the second is skipped). Direction from the `DamageCauser`, else the hit point, else the damage direction.
 - **Facehuggers:** `GA_Facehugger_Attack:AttachToHead` for fighting facehuggers, plus the distance of every facehugger to the head (50 cm), because the one in the nest is placed by the level.
 - **Nest:** `BP_PlayerWebbingAnchor` (`AnchorPlayer`, `ReleasePlayer`, `OnCompleteBreakout`, `IsPlayerAnchored`) for being stuck in the resin; `BP_QuestTrigger_ZulaChestbursterContractionVolume:OnTriggerBeginOverlap` for contractions, played after the volume's `SequenceStartDelay`.

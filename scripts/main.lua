@@ -9,7 +9,7 @@
 local APP_ID  = "6b284fb7e496b30e88543a31"     -- from the bHaptics developer portal
 local API_KEY = "fMs0lHZ1mN7LUJSzUjX7"
 
-local MOD_VERSION = "0.1.0"   -- keep in sync with the release tag
+local MOD_VERSION = "0.2.0"   -- keep in sync with the release tag
 local MOD_TAG     = "[AlienRogueIncursion_bhaptics] "
 local DEBUG       = true      -- true: log every hook registration and every effect. Set to false for a release!
 
@@ -31,14 +31,19 @@ local HOLSTER_WINDOW_MS = 2000   -- an item that is holstered this soon after it
 local UNHOLSTER_GRACE_MS = 600   -- a hand that grabs an item this soon after it left the holster: unholstered
 local SHOULDER_ABOVE    = -45    -- cm relative to the head: holster/grab position above this is a shoulder slot, below the hip
 
--- Recoil intensity per weapon (matched against the class name). The torch fires continuously.
+-- Recoil intensity per weapon (matched against the class name)
 local RECOIL = {
     { "Revolver",    1.0 },
     { "Pistol",      0.7 },
     { "Shotgun",     1.0 },
     { "PulseRifle",  0.6 },
     { "Smartgun",    0.5 },
-    { "PlasmaTorch", 0.3 },
+    { "PlasmaTorch", 1.0 },   -- plays Torch_L/_R instead of recoil, see TOOLS
+}
+-- Guns that are tools: their own event instead of recoil. The torch reports a
+-- shot about every 250 ms while it burns, so the pattern should be about that long.
+local TOOLS = {
+    PlasmaTorch = "Torch",
 }
 local RECOIL_DEFAULT  = 0.8
 local RECOIL_OFF_HAND = 0.6     -- factor for the supporting hand
@@ -54,6 +59,12 @@ local LOW_AMMO_GAP_MS  = 400    -- automatic weapons: at most one LowAmmo effect
 local FACEHUGGER_TICK_MS   = 200
 local FACEHUGGER_ON_FACE   = 50     -- cm
 local FACEHUGGER_SQUEEZE_MS = 1500  -- FacehuggerOnFace repeats this often while it is on the face
+
+-- Explosions (barrels, concussion grenades and mines): full strength up to
+-- EXPLOSION_FULL_AT, then fading to EXPLOSION_MIN at EXPLOSION_MAX_DISTANCE, nothing beyond
+local EXPLOSION_FULL_AT      = 300    -- cm
+local EXPLOSION_MAX_DISTANCE = 2500   -- cm
+local EXPLOSION_MIN          = 0.3
 
 -- The chestburster in the nest: plays ChestBurst when it shows up this close to the player
 local CHESTBURSTER_DISTANCE = 80   -- cm
@@ -509,7 +520,8 @@ local function OnGunFired(Context)
 
     local mainHand = hands[1]
     if #hands == 2 then mainHand = TriggerHand(gun) or mainHand end
-    local eventName = #hands == 2 and "RecoilTwoHanded" or "Recoil"
+    local tool = gunType and TOOLS[gunType]
+    local eventName = tool or (#hands == 2 and "RecoilTwoHanded" or "Recoil")
     for _, hand in ipairs(hands) do
         local factor = hand == mainHand and 1 or RECOIL_OFF_HAND
         HandEffect(eventName, hand, intensity * factor)
@@ -565,6 +577,8 @@ local function ItemGrabbed(hand, item, path, state, now)
     Debug("%s hand takes %s (height %s cm, from holster %s)", hand, path,
         height and string.format("%.0f", height) or "?", tostring(fromHolster))
     state.unholsteredAt = nil
+    -- Items from the item shelf go back to the shelf when let go: no holster effects for them
+    state.fromShelf = now - lastSelect < 1000
     if fromHolster then
         state.grab = nil
         PlayUnholster(hand, height, path, now)
@@ -593,7 +607,7 @@ local function WatchItem(path, state, now)
     Debug("%s %s", path, holstered and "holstered" or "left the holster")
     if holstered then
         if state.releasedFrom ~= nil and state.lastHeldAt ~= nil and now - state.lastHeldAt < HOLSTER_WINDOW_MS
-            and not IsDead() then
+            and not state.fromShelf and not IsDead() then
             HandEffect("Holster" .. ZoneOf(state.lastHeight, path), state.releasedFrom)
         end
         state.releasedFrom = nil
@@ -781,6 +795,86 @@ local function FacehuggerTick()
     end
 end
 
+-- ─── Explosions ──────────────────────────────────────────────────────────────
+
+local exploded = {}   -- path -> time, so one explosion plays once
+
+-- Plays the explosion for an actor; location given separately because a
+-- barrel may be gone by the time we notice it exploded
+local function ExplosionAt(path, location, source)
+    if path == nil or location == nil or Player() == nil or IsDead() then return end
+    local now = NowMs()
+    if exploded[path] and now - exploded[path] < 3000 then return end
+    exploded[path] = now
+
+    local distance = Distance(location, HeadLocation())
+    if distance == nil then return end
+    Debug("Explosion (%s) %.0f cm away", source, distance)
+    if distance > EXPLOSION_MAX_DISTANCE then return end
+    local intensity = 1.0
+    if distance > EXPLOSION_FULL_AT then
+        local t = (distance - EXPLOSION_FULL_AT) / (EXPLOSION_MAX_DISTANCE - EXPLOSION_FULL_AT)
+        intensity = 1.0 - (1.0 - EXPLOSION_MIN) * t
+    end
+    Effect("Explosion", intensity, 1, VestAngleTo(location, 50) or 0)
+end
+
+local function Explosion(actor, source)
+    ExplosionAt(PathOf(actor), ActorLocation(actor), source)
+end
+
+local function BarrelExploded(barrel)
+    if not IsValid(barrel) then return true end
+    if Value(barrel, "bHidden") == true then return true end
+    local health = Value(barrel, "Health")
+    if type(health) == "number" and health <= 0 then return true end
+    local damageable = Prop(barrel, "SVRDamageable_Simple")
+    return damageable ~= nil and Value(damageable, "bIsAlive") == false
+end
+
+-- A burning barrel may go off on its own timer: watch it for a while after a hit
+local watchedBarrels = {}   -- path -> { location, untilMs }
+
+local function WatchBarrels()
+    local now = NowMs()
+    for path, watch in pairs(watchedBarrels) do
+        local barrel = StaticFindObject(path)
+        if BarrelExploded(barrel) then
+            watchedBarrels[path] = nil
+            ExplosionAt(path, ActorLocation(barrel) or watch.location, "barrel")
+        elseif now > watch.untilMs then
+            watchedBarrels[path] = nil
+        else
+            watch.location = ActorLocation(barrel) or watch.location
+        end
+    end
+end
+
+-- Barrels report every hit; the one that kills them is the explosion
+local function OnBarrelDamage(Context, DamageResult)
+    local barrel = Get(Context)
+    local path = PathOf(barrel)
+    if path == nil then return end
+    local result = Get(DamageResult)
+    local killed = nil
+    pcall(function() killed = result.bKilled end)
+    Debug("Barrel hit: killed %s, health %s", tostring(killed), tostring(Value(barrel, "Health")))
+    if killed == true or BarrelExploded(barrel) then
+        watchedBarrels[path] = nil
+        Explosion(barrel, "barrel")
+        return
+    end
+    local fireDuration = Value(barrel, "FireDuration")
+    if type(fireDuration) ~= "number" or fireDuration < 0 then fireDuration = 0 end
+    watchedBarrels[path] = { location = ActorLocation(barrel), untilMs = NowMs() + fireDuration * 1000 + 3000 }
+end
+
+local function OnTacticalExplosion(source)
+    return function(Context)
+        Explosion(Get(Context), source)
+    end
+end
+
 -- ─── Nest: resin, contractions, chestburster ──────────────────────────────────
 
 local anchored = false
@@ -881,6 +975,11 @@ local HOOKS = {
     { "/Game/Player/VR/BP_ItemShelf.BP_ItemShelf_C:ShowWheel",                           OnShelfWheelShown },
     { "/Game/Player/BodySlot/BP_GrabSlot_Equippable_ItemShelf.BP_GrabSlot_Equippable_ItemShelf_C:OnGrabbed", OnShelfItemGrabbed },
 
+    -- Explosions
+    { "/Game/Art/Env/Props/Barrels/BP_BarrelExplosive.BP_BarrelExplosive_C:BndEvt__BP_BarrelExplosive_SVRDamageable_Simple_K2Node_ComponentBoundEvent_6_DamageDynamicSignature__DelegateSignature", OnBarrelDamage },
+    { "/Game/Player/Equippables/Tacticals/BP_Tactical_Base.BP_Tactical_Base_C:PlayExplosionEffects",                 OnTacticalExplosion("grenade") },
+    { "/Game/Player/Equippables/Tacticals/Concussion/BP_Concussion_Base.BP_Concussion_Base_C:OnMineExploded",         OnTacticalExplosion("mine") },
+
     -- Facehuggers in a fight
     { FH_ATTACK .. "AttachToHead",   OnFacehuggerAttach },
     { FH_ATTACK .. "DetachFromFace", OnFacehuggerDetach },
@@ -958,6 +1057,7 @@ local function UpdatePlayer()
     facehuggerPaths, attachedByAbility, onFace = {}, 0, false
     chestbursterPaths, chestburstPlayed = {}, {}
     anchored, contractionUntil = false, -10000
+    exploded, watchedBarrels = {}, {}
     if path == nil then
         Debug("Player gone, waiting for the next one.")
         return false
@@ -1024,5 +1124,6 @@ Loop("Heartbeat",   HEARTBEAT_MS,       HeartbeatTick)
 Loop("Hands",       HAND_TICK_MS,       HandTick)
 Loop("Facehugger",  FACEHUGGER_TICK_MS, FacehuggerTick)
 Loop("Chestburster", FACEHUGGER_TICK_MS, ChestbursterTick)
+Loop("Barrels",     100,                WatchBarrels)
 
 Log("Version " .. MOD_VERSION .. " loaded" .. (DEBUG and " (debug logging on)" or "") .. ", waiting for the player...")

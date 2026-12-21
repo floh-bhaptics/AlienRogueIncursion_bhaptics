@@ -17,6 +17,8 @@ and in `ue4ss\Mods\mods.txt`, set everything except `AlienRogueIncursion_bhaptic
 
 ## Supported effects
 - **Guns:** recoil, one- and two-handed, reloading, a warning when the magazine runs low
+- **Plasma torch:** its own effect on the arm while it burns
+- **Explosions:** barrels, grenades and mines, by distance and direction
 - **Holsters:** taking items out of and putting them back into the holsters on the hip and shoulders
 - **Item shelf:** opening the item shelf over the hand and taking something from it
 - **Damage:** directional hits, heartbeat at low health, healing, death
