@@ -30,6 +30,30 @@ local HAND_TICK_MS      = 50
 local HOLSTER_WINDOW_MS = 2000   -- an item that is holstered this soon after it was let go: holstered by hand
 local UNHOLSTER_GRACE_MS = 600   -- a hand that grabs an item this soon after it left the holster: unholstered
 local SHOULDER_ABOVE    = -45    -- cm relative to the head: holster/grab position above this is a shoulder slot, below the hip
+                                 -- (only used for items without a known body slot)
+
+local Slots = {}   -- body slots: config, helpers and state (kept in one table, Lua allows only 200 locals)
+-- Every holsterable item has its own body slot on the pawn (component ChildSlot_<name>).
+-- The slot name gives the zone, the slot's position left or right of the head the side.
+Slots.ITEM = {
+    Revolver = "Revolver", Pistol = "Revolver",
+    PulseRifle = "PRifle", Smartgun = "PRifle", Flamethrower = "PRifle",
+    Shotgun = "Shotgun",
+    MotionTracker = "MotionTracker",
+    MedInjector = "MedInjector",
+}
+Slots.ZONE = {
+    Revolver = "Hip", Ammo = "Hip",
+    PRifle = "Shoulder", Shotgun = "Shoulder",
+    MotionTracker = "Arm", MedInjector = "Arm",
+    -- Tactical: zone from the height
+}
+Slots.TACTICAL = { "Concussion", "Grenade", "Flare", "Tactical" }
+-- Items of the item shelf return to the shelf when let go: never a holster effect
+Slots.SHELF = { "Tablet", "PlasmaTorch", "PowerTool", "PowerBoxTool", "WireStripper", "ClearanceCard" }
+-- Items the game replaces by a new object when they go into or come out of their slot
+Slots.SWAP = { MedInjector = "BP_MedInjector_VR_C" }
+Slots.AMMO_RANGE = 40   -- cm: an ammo item grabbed this close to the ammo slot was taken from the belt
 
 -- Recoil intensity per weapon (matched against the class name)
 local RECOIL = {
@@ -70,6 +94,12 @@ local CONTROLLER_HAPTIC_MIN   = 0.1
 local CONTROLLER_HAPTIC_MAX   = 0.5
 local CONTROLLER_HAPTIC_GAP   = 60    -- ms between two of them on the same hand
 local CONTROLLER_HAPTIC_QUIET = 150   -- ms after another hand effect of the mod: no extra rumble
+-- Hands (and items in them) bumping into the world: the game rumbles those from C++,
+-- so they are read from the impact component instead. Impulse in the game's units.
+local IMPACT = {}
+IMPACT.MIN_IMPULSE = 50      -- weaker contacts are ignored (resting contact)
+IMPACT.FULL_IMPULSE = 2000   -- impulse for the strongest ControllerHaptic
+IMPACT.GAP = 150             -- ms between two of them on the same hand
 -- Rumbles that already have their own effect (matched against the start of the asset name)
 local CONTROLLER_HAPTIC_SKIP = {
     "HA_GunFire_",          -- recoil
@@ -423,6 +453,30 @@ local function ZoneOf(height, itemPath)
     return "Shoulder"
 end
 
+-- Short class name of an item path: ".../BP_MedInjector_VR_C_Dynamic_0" -> "MedInjector"
+function Slots.ItemKey(path)
+    return path and path:match("BP_(%w+)_VR_C") or nil
+end
+
+function Slots.PathHasAny(path, words)
+    for _, word in ipairs(words) do
+        if path:find(word, 1, true) then return true end
+    end
+    return false
+end
+
+function Slots.IsShelfItem(path)
+    return path ~= nil and Slots.PathHasAny(path, Slots.SHELF)
+end
+
+function Slots.SlotOf(path)
+    if path == nil then return nil end
+    local key = Slots.ItemKey(path)
+    if key and Slots.ITEM[key] then return Slots.ITEM[key] end
+    if Slots.PathHasAny(path, Slots.TACTICAL) then return "Tactical" end
+    return nil
+end
+
 -- ─── Direction helpers ────────────────────────────────────────────────────────
 
 local function HeadYaw()
@@ -431,6 +485,42 @@ local function HeadYaw()
     ran, yaw = pcall(function() return Player():K2_GetActorRotation().Yaw end)
     if ran and type(yaw) == "number" then return yaw end
     return nil
+end
+
+function Slots.SlotComponent(slot)
+    if playerPath == nil then return nil end
+    local component = StaticFindObject(playerPath .. ".ChildSlot_" .. slot)
+    if IsValid(component) then return component end
+    local player = Player()
+    return player and Prop(player, "ChildSlot_" .. slot) or nil
+end
+
+function Slots.SlotLocation(slot)
+    return ComponentLocation(Slots.SlotComponent(slot))
+end
+
+-- "Left"/"Right": which side of the head the slot is on, nil if unknown
+function Slots.SlotSide(slot)
+    local location, head, yaw = Slots.SlotLocation(slot), HeadLocation(), HeadYaw()
+    if location == nil or head == nil or yaw == nil then return nil end
+    local r = math.rad(yaw)
+    local right = -math.sin(r) * (location.X - head.X) + math.cos(r) * (location.Y - head.Y)
+    return right >= 0 and "Right" or "Left"
+end
+
+-- Zone and side of the holster an item goes into / comes out of
+function Slots.HolsterOf(path, hand, height)
+    local slot = Slots.SlotOf(path)
+    local zone = slot and Slots.ZONE[slot] or ZoneOf(height, path)
+    local side = slot and Slots.SlotSide(slot) or hand
+    return zone, side, slot
+end
+
+function Slots.HolsterEffect(kind, path, hand, height)
+    if path == nil or Slots.IsShelfItem(path) then return end
+    local zone, side, slot = Slots.HolsterOf(path, hand, height)
+    Debug("%s %s: slot %s, %s %s", kind, Slots.ItemKey(path) or path, tostring(slot), zone, tostring(side))
+    HandEffect(kind .. zone, side)
 end
 
 -- bHaptics angle of a world direction that points from the player to the source.
@@ -612,6 +702,10 @@ end
 local items = {}   -- path -> { holstered, hand, lastHeldAt, lastHeight, releasedFrom, unholsteredAt, ammo }
 local heldNow = { Left = nil, Right = nil }   -- hand -> item path
 local lastSelect = -10000                     -- time an item was taken from the item shelf
+-- Items the game swaps for a new object at the slot (Slots.SWAP)
+Slots.pendingSwap = {}   -- key -> { hand, height, path, at }: let go, maybe into its slot
+Slots.vanished    = {}   -- key -> time a holstered one of them disappeared
+Slots.ammoHeld    = { Left = nil, Right = nil }   -- hand -> path of an ammo item in it
 
 local function IsHolstered(item)
     local userMode = Prop(item, "UserMode")
@@ -628,7 +722,7 @@ end
 
 local function PlayUnholster(hand, height, path, now)
     if IsDead() or now - lastSelect < 1000 then return end   -- taken from the item shelf: that already played
-    HandEffect("Unholster" .. ZoneOf(height, path), hand)
+    Slots.HolsterEffect("Unholster", path, hand, height)
 end
 
 local function ItemGrabbed(hand, item, path, state, now)
@@ -640,8 +734,11 @@ local function ItemGrabbed(hand, item, path, state, now)
     end
     -- The game may clear the holstered flag a moment after the grab: WatchItem catches that
     if state.holstered == nil then state.holstered = IsHolstered(item) end
+    local key = Slots.ItemKey(path)
     local fromHolster = state.holstered == true or IsUnholstering(item)
         or (state.unholsteredAt ~= nil and now - state.unholsteredAt < UNHOLSTER_GRACE_MS)
+        or (key ~= nil and Slots.vanished[key] ~= nil and now - Slots.vanished[key] < UNHOLSTER_GRACE_MS)
+    if key then Slots.vanished[key] = nil end
     Debug("%s hand takes %s (height %s cm, from holster %s)", hand, path,
         height and string.format("%.0f", height) or "?", tostring(fromHolster))
     state.unholsteredAt = nil
@@ -657,6 +754,10 @@ end
 
 local function ItemReleased(hand, path, state, now)
     state.releasedFrom = hand
+    local key = Slots.ItemKey(path)
+    if key and Slots.SWAP[key] and not state.fromShelf then
+        Slots.pendingSwap[key] = { hand = hand, height = state.lastHeight, path = path, at = now }
+    end
     Debug("%s hand lets go of %s (height %s cm)", hand, path,
         state.lastHeight and string.format("%.0f", state.lastHeight) or "?")
 end
@@ -664,6 +765,20 @@ end
 local function WatchItem(path, state, now)
     local item = StaticFindObject(path)
     if not IsValid(item) then
+        local key = Slots.ItemKey(path)
+        if state.holstered == true and key and Slots.SWAP[key] then
+            -- Taken out of its slot as a new object: the hand that just grabbed one plays the effect
+            Slots.vanished[key] = now
+            for _, hand in ipairs(HANDS) do
+                local held = heldNow[hand]
+                local heldState = held and items[held]
+                if Slots.ItemKey(held) == key and heldState and heldState.grab and now - heldState.grab.at < UNHOLSTER_GRACE_MS then
+                    heldState.grab = nil
+                    Slots.vanished[key] = nil
+                    PlayUnholster(hand, BelowHead(ActorLocation(StaticFindObject(held))), held, now)
+                end
+            end
+        end
         items[path] = nil
         return
     end
@@ -676,7 +791,8 @@ local function WatchItem(path, state, now)
     if holstered then
         if state.releasedFrom ~= nil and state.lastHeldAt ~= nil and now - state.lastHeldAt < HOLSTER_WINDOW_MS
             and not state.fromShelf and not IsDead() then
-            HandEffect("Holster" .. ZoneOf(state.lastHeight, path), state.releasedFrom)
+            Slots.HolsterEffect("Holster", path, state.releasedFrom, state.lastHeight)
+            Slots.pendingSwap[Slots.ItemKey(path) or ""] = nil
         end
         state.releasedFrom = nil
     else
@@ -704,9 +820,54 @@ local function WatchAmmo(path, item, hands, state)
     HandEffect("Reload", gunHand)
 end
 
+-- An item of a swapping class was let go: a new holstered object of that class
+-- appearing in the next moment means it went into its slot
+function Slots.CheckSwaps(now)
+    for key, pending in pairs(Slots.pendingSwap) do
+        if now - pending.at > HOLSTER_WINDOW_MS then
+            Slots.pendingSwap[key] = nil
+        else
+            for _, item in ipairs(FindAllOf(Slots.SWAP[key]) or {}) do
+                local path = PathOf(item)
+                local state = path and items[path]
+                if path and (state == nil or state.holstered ~= true) and not path:find("DESTROYED_", 1, true)
+                    and IsHolstered(item) == true then
+                    Debug("%s appeared in its holster", path)
+                    items[path] = { holstered = true }
+                    Slots.pendingSwap[key] = nil
+                    if not IsDead() then Slots.HolsterEffect("Holster", path, pending.hand, pending.height) end
+                    break
+                end
+            end
+        end
+    end
+end
+
+-- Ammo comes out of the ammo slot as a new item in the hand
+function Slots.CheckAmmo(now)
+    for _, hand in ipairs(HANDS) do
+        local item = HeldBy(hand)
+        local path = item and PathOf(item)
+        if path and not path:find("BP_AmmoItem_", 1, true) then path = nil end
+        if path ~= Slots.ammoHeld[hand] then
+            Slots.ammoHeld[hand] = path
+            if path ~= nil and Slots.ammoHeld[OtherHand(hand)] ~= path and not IsDead() then
+                local distance = Distance(ActorLocation(item), Slots.SlotLocation("Ammo"))
+                Debug("%s hand takes ammo %s (%s cm from the ammo slot)", hand, path,
+                    distance and string.format("%.0f", distance) or "?")
+                if distance ~= nil and distance <= Slots.AMMO_RANGE then
+                    HandEffect("UnholsterHip", Slots.SlotSide("Ammo") or hand)
+                end
+            end
+        end
+    end
+end
+
 local function HandTick()
     if Player() == nil then return end
     local now = NowMs()
+    Slots.CheckSwaps(now)
+    Slots.CheckAmmo(now)
     local holdingHands = {}   -- path -> list of hands
     for _, hand in ipairs(HANDS) do
         local item = HeldBy(hand)
@@ -1053,6 +1214,37 @@ local function OnPlayForInteractable(Context, InInteractable, InHapticEffect, In
     end
 end
 
+-- Hands and held items bumping into things. The impact component reports every hit;
+-- only the player's hand components and items in the player's hands count.
+local function OnImpact(Context, HitComponent, OtherActor, OtherComp, NormalImpulse)
+    if playerPath == nil then return end
+    local component = Get(Context)
+    local path = PathOf(component)
+    if path == nil then return end
+    local hand = nil
+    if path:sub(1, #playerPath) == playerPath then
+        if path:find("LeftHandImpactComponent$") then hand = "Left"
+        elseif path:find("RightHandImpactComponent$") then hand = "Right" end
+    elseif heldNow.Left ~= nil or heldNow.Right ~= nil then
+        local ran, owner = pcall(function() return component:GetOwner() end)
+        local ownerPath = ran and PathOf(owner) or nil
+        if ownerPath ~= nil then
+            if heldNow.Left == ownerPath then hand = "Left" elseif heldNow.Right == ownerPath then hand = "Right" end
+        end
+    end
+    if hand == nil or IsDead() then return end
+    local impulse = ToVector(Get(NormalImpulse))
+    local strength = impulse and math.sqrt(impulse.X ^ 2 + impulse.Y ^ 2 + impulse.Z ^ 2) or 0
+    if strength < IMPACT.MIN_IMPULSE then return end
+    local now = NowMs()
+    if now - lastHandEffect[hand] < CONTROLLER_HAPTIC_QUIET then return end
+    if Throttled("Impact" .. hand, IMPACT.GAP) then return end
+    local share = Clamp(strength / IMPACT.FULL_IMPULSE, 0, 1)
+    local intensity = CONTROLLER_HAPTIC_MIN + share * (CONTROLLER_HAPTIC_MAX - CONTROLLER_HAPTIC_MIN)
+    Debug("Impact on %s hand (impulse %.0f)", hand, strength)
+    HandEffect("ControllerHaptic", hand, intensity)
+end
+
 -- ─── Explosions ──────────────────────────────────────────────────────────────
 
 local exploded = {}   -- path -> time, so one explosion plays once
@@ -1248,6 +1440,7 @@ local HOOKS = {
     { "/Script/SVRHaptics.SVRHapticsStatics:PlayHapticEffectOnFirstLocalPlayerController", OnPlayHapticEffect },
     { "/Script/SVRInteractionHaptics.SVRInteractionHapticsStatics:PlayHapticEffectForInteractor", OnPlayForInteractor },
     { "/Script/SVRInteractionHaptics.SVRInteractionHapticsStatics:PlayHapticEffectForInteractable", OnPlayForInteractable },
+    { "/Script/SVRImpactEffectExtras.SVRCollisionImpactEffectComponent:OnImpact", OnImpact },
 
     { SHIP .. "PlayHaptics",                 OnShipHaptics },
 
@@ -1334,6 +1527,7 @@ local function UpdatePlayer()
 
     playerPath, playerSince = path, NowMs()
     items, heldNow = {}, { Left = nil, Right = nil }
+    Slots.pendingSwap, Slots.vanished, Slots.ammoHeld = {}, {}, {}
     facehuggerPaths, attachedByAbility, onFace = {}, 0, false
     chestbursterPaths, chestburstPlayed = {}, {}
     anchored, contractionUntil = false, -10000
@@ -1359,7 +1553,8 @@ local function FindHolsteredItems()
     for _, className in ipairs(HOLSTERABLE) do
         for _, item in ipairs(FindAllOf(className) or {}) do
             local path = PathOf(item)
-            if path and items[path] == nil and not path:find("DESTROYED_", 1, true) and IsHolstered(item) == true then
+            if path and items[path] == nil and not path:find("DESTROYED_", 1, true)
+                and Slots.pendingSwap[Slots.ItemKey(path) or ""] == nil and IsHolstered(item) == true then
                 items[path] = { holstered = true }
                 Debug("Watching %s in its holster", path)
             end

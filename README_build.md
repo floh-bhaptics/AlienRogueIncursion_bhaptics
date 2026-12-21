@@ -20,14 +20,16 @@ Information for developers. To install the mod, see [README.md](README.md).
 | `dooropen_l`, `dooropen_r` | Door handle pulled down, on the hand holding it | 1.0 | – |
 | `shipimpact` | Crash sequence at the start: the asteroid hits the ship (`Ship_Motion2` director, `OnHitEvent`) | 1.0 | – |
 | `shipcrash` | Crash sequence at the start: the ship scrapes across a hill (`OnCrashIncoming`), and again when it crashes into the station (the game's controller rumble `HA_WakingUp_Crash`) | 1.0 | – |
-| `controllerhaptic_l`, `controllerhaptic_r` | The game rumbles a controller for something without its own effect (grabbing, buttons, terminals, collisions, footsteps when sprinting, ...). Rumbles that already have an effect (gun fire, damage, holster, door, heal, reload, facehugger, ship crash) are skipped, as is any rumble within 150 ms of another effect on that hand | 0.3 × the game's scale, 0.1 – 0.5 | – |
+| `controllerhaptic_l`, `controllerhaptic_r` | The game rumbles a controller for something without its own effect (buttons, terminals, tools, ...), or a hand or an item in it bumps into something (0.1 – 0.5 by impulse). Rumbles that already have an effect (gun fire, damage, holster, door, heal, reload, facehugger, ship crash) are skipped, as is any rumble within 150 ms of another effect on that hand | 0.3 × the game's scale, 0.1 – 0.5 | – |
 | `camerashake` | The game shakes the camera (except gun fire and hits, which have their own effects) | 0.3 – 1.0 by the shake's scale | – |
 | `reload_l`, `reload_r` | A round, shell or magazine goes into the gun, on the hand holding the gun | 1.0 | – |
 | `lowammo_l`, `lowammo_r` | After a shot, when less than 20 % of a magazine is left (at least the last shot, and when empty) | 1.0 | – |
-| `holsterhip_l`, `holsterhip_r` | Item put into a holster below shoulder height | 1.0 | – |
-| `unholsterhip_l`, `unholsterhip_r` | Item taken out of a holster below shoulder height | 1.0 | – |
-| `holstershoulder_l`, `holstershoulder_r` | Item put into a holster at shoulder height or higher | 1.0 | – |
-| `unholstershoulder_l`, `unholstershoulder_r` | Item taken out of a holster at shoulder height or higher | 1.0 | – |
+| `holsterhip_l`, `holsterhip_r` | Item put into a hip slot (sidearm) | 1.0 | – |
+| `unholsterhip_l`, `unholsterhip_r` | Item taken out of a hip slot (sidearm, ammo from the belt) | 1.0 | – |
+| `holstershoulder_l`, `holstershoulder_r` | Item put into a shoulder slot (pulse rifle, shotgun) | 1.0 | – |
+| `unholstershoulder_l`, `unholstershoulder_r` | Item taken out of a shoulder slot | 1.0 | – |
+| `holsterarm_l`, `holsterarm_r` | Item put into an arm slot (med injector on the forearm, motion tracker on the upper arm) | 1.0 | – |
+| `unholsterarm_l`, `unholsterarm_r` | Item taken out of an arm slot | 1.0 | – |
 | `selectoropen_l`, `selectoropen_r` | Item shelf (or consumable wheel) shown over the hand | 1.0 | – |
 | `selectorselect_l`, `selectorselect_r` | Item taken from the item shelf | 1.0 | – |
 | `explosion` | Explosive barrel, concussion grenade or mine goes off within 25 m | 1.0 up to 3 m, fading to 0.3 at 25 m | angle of the explosion |
@@ -37,7 +39,7 @@ Information for developers. To install the mod, see [README.md](README.md).
 | `contraction` | Contraction in the nest, when its sequence starts | 1.0 | – |
 | `chestburst` | The chestburster in the nest shows up within 80 cm of the head (a guess, see below) | 1.0 | – |
 
-Directional patterns should be drawn on the **front** of the vest; the mod rotates them. Holster zones are told apart by the height of the item relative to the head (`SHOULDER_ABOVE`, −45 cm). Items taken from the item shelf go back to it when let go; that plays no holster effect.
+Directional patterns should be drawn on the **front** of the vest; the mod rotates them. Every holsterable item has its own body slot on the pawn (`ChildSlot_Revolver`, `_PRifle`, `_Shotgun`, `_MotionTracker`, `_MedInjector`, `_Ammo`, `_Tactical`). The slot gives the zone (`Slots.ZONE`), and its position left or right of the head the side, so left-handed setups work too. Only items without a known slot fall back to the height (`SHOULDER_ABOVE`, −45 cm). Items taken from the item shelf go back to it when let go; that plays no holster effect.
 
 ## UE4SS settings
 
@@ -79,7 +81,8 @@ Hooks are registered only once per game start. UE4SS finds them by the function'
 
 - **Recoil:** the `Fire` event of `BP_Weapon_Base` (all guns), plus the own fire events of the shotgun and pulse rifle. The hands holding the gun come from each hand's `SVRInteractorHand.CurrentGripData`; with two hands, the trigger hand is the gun's `UserMode.PrimaryInitiatorHand`.
 - **Reload and low ammo:** the ammo count of `SVRAmmoSlot_Primary` of the guns in the player's hands, checked every 50 ms (reload) and right after each shot (low ammo).
-- **Holsters:** `UserMode.bIsHolstered` of every item that was in a hand or is in a holster, checked every 50 ms. There is no event for it.
+- **Holsters:** `UserMode.bIsHolstered` of every item that was in a hand or is in a holster, checked every 50 ms. There is no event for it. The med injector is swapped for a new object at its slot, so for it a holstered injector disappearing as a hand grabs one counts as taking it out, and a new holstered injector appearing after one was let go as putting it back. Ammo grabbed within 40 cm of the ammo slot counts as taken from the belt.
+- **Hand impacts:** `SVRCollisionImpactEffectComponent:OnImpact` of the pawn's two hand impact components and of the items in the player's hands, intensity by `NormalImpulse`.
 - **Item shelf:** `GA_OpenItemShelf_Left/_Right` (hand), `BP_InGameHUD_VR:ShowItemShelf` (shown), `BP_GrabSlot_Equippable_ItemShelf:OnGrabbed` (taken).
 - **Torch:** the plasma torch is a gun to the game; its shots play `torch_l/_r` instead of recoil (`TOOLS` in `main.lua`).
 - **Explosions:** the damage event of `BP_BarrelExplosive` (the hit that kills it), plus watching a hit barrel for its `FireDuration` + 3 s in case it goes off on its own; `BP_Tactical_Base:PlayExplosionEffects` and `BP_Concussion_Base:OnMineExploded` for concussion grenades and mines. The grenade launcher of the pulse rifle is not covered yet.
