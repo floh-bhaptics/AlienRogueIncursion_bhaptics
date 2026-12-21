@@ -934,9 +934,19 @@ local function OnShipEvent(eventName, source)
     end
 end
 
+-- Controller rumbles of the sequence: the explosion comes right with OnHitEvent and
+-- the slide after the crash, but the final crash into the station only has its rumble
+local SHIP_HAPTICS = {
+    HA_WakingUp_Crash = "ShipCrash",
+}
+
 local function OnShipHaptics(Context, InHaptics)
-    -- Debug only for now: shows which rumble the game plays and when
-    Debug("Ship sequence: controller haptics %s", tostring(PathOf(Get(InHaptics))))
+    local path = PathOf(Get(InHaptics)) or ""
+    Debug("Ship sequence: controller haptics %s", path)
+    local name = path:match("([%w_]+)$")
+    local eventName = name and SHIP_HAPTICS[name]
+    if eventName == nil or Player() == nil or Throttled("Ship" .. eventName, 1000) then return end
+    Effect(eventName)
 end
 
 -- ─── Explosions ──────────────────────────────────────────────────────────────
