@@ -19,7 +19,8 @@ and in `ue4ss\Mods\mods.txt`, set everything except `AlienRogueIncursion_bhaptic
 - **Guns:** recoil, one- and two-handed, reloading, a warning when the magazine runs low
 - **Plasma torch:** its own effect on the arm while it burns
 - **Crouching, doors:** crouching and standing up, pulling a door handle
-- **Camera shakes:** when the game shakes the camera, e.g. in the crash at the start
+- **The crash at the start:** the asteroid hit and the crash into the station
+- **Camera shakes:** when the game shakes the camera
 - **Explosions:** barrels, grenades and mines, by distance and direction
 - **Holsters:** taking items out of and putting them back into the holsters on the hip and shoulders
 - **Item shelf:** opening the item shelf over the hand and taking something from it

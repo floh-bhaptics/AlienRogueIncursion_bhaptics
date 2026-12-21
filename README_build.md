@@ -18,6 +18,8 @@ Information for developers. To install the mod, see [README.md](README.md).
 | `torch_l`, `torch_r` | Plasma torch burning; repeats about every 250 ms and is stopped 350 ms after the last shot | 1.0 (0.6 for a supporting hand) | – |
 | `crouch`, `uncrouch` | Crouching / standing up with the crouch button | 1.0 | – |
 | `dooropen_l`, `dooropen_r` | Door handle pulled down, on the hand holding it | 1.0 | – |
+| `shipimpact` | Crash sequence at the start: the asteroid hits the ship (`Ship_Motion2` director, `OnHitEvent`) | 1.0 | – |
+| `shipcrash` | Crash sequence at the start: the ship crashes into the station (`OnCrashIncoming`) | 1.0 | – |
 | `camerashake` | The game shakes the camera (except gun fire and hits, which have their own effects) | 0.3 – 1.0 by the shake's scale | – |
 | `reload_l`, `reload_r` | A round, shell or magazine goes into the gun, on the hand holding the gun | 1.0 | – |
 | `lowammo_l`, `lowammo_r` | After a shot, when less than 20 % of a magazine is left (at least the last shot, and when empty) | 1.0 | – |

@@ -910,6 +910,35 @@ local function CameraShakeTick()
     end
 end
 
+-- Debug only: shake controllers make chains, pipes and props rattle (e.g. in the ship
+-- at the start). Logged with their distance to find out whether they mark the impacts.
+local function OnShakeController(source)
+    return function(Context)
+        if not DEBUG then return end
+        local controller = Get(Context)
+        local distance = Distance(ActorLocation(controller), HeadLocation())
+        Debug("Shake controller %s: %s (%s cm away, magnitude %s)", source, tostring(PathOf(controller)),
+            distance and string.format("%.0f", distance) or "?", tostring(Value(controller, "Magnitude")))
+    end
+end
+
+-- ─── Ship crash at the start ─────────────────────────────────────────────────
+-- The crash sequence has its own director blueprint (Ship_Motion2) with events for
+-- the asteroid hit and the crash, and a PlayHaptics call for the controller rumble.
+
+local function OnShipEvent(eventName, source)
+    return function()
+        Debug("Ship sequence: %s", source)
+        if eventName == nil or Player() == nil or Throttled("Ship" .. eventName, 1000) then return end
+        Effect(eventName)
+    end
+end
+
+local function OnShipHaptics(Context, InHaptics)
+    -- Debug only for now: shows which rumble the game plays and when
+    Debug("Ship sequence: controller haptics %s", tostring(PathOf(Get(InHaptics))))
+end
+
 -- ─── Explosions ──────────────────────────────────────────────────────────────
 
 local exploded = {}   -- path -> time, so one explosion plays once
@@ -1066,6 +1095,7 @@ local GUNS      = "/Game/Player/Equippables/Guns/"
 local EQUIPPING = "/Game/Player/GA/Equipping/"
 local HUD       = "/Game/UI/HUD/BP_InGameHUD_VR.BP_InGameHUD_VR_C:"
 local ANCHOR    = "/Game/Blueprints/Sequences/Mission3/ShootupAndShutup/BP_PlayerWebbingAnchor.BP_PlayerWebbingAnchor_C:"
+local SHIP      = "/Game/Art/Cinematics_Vignettes/Cinematics/01_02_Seq_Waking_Up/Seq/Ship_Motion2.Ship_Motion2_DirectorBP_C:"
 local FH_ATTACK = "/Game/Blueprints/Facehugger/Abilities/GA/GA_Facehugger_Attack.GA_Facehugger_Attack_C:"
 
 local HOOKS = {
@@ -1094,6 +1124,16 @@ local HOOKS = {
     { "/Game/Player/GA/GA_Crouch.GA_Crouch_C:Crouch",   OnCrouch(true) },
     { "/Game/Player/GA/GA_Crouch.GA_Crouch_C:UnCrouch", OnCrouch(false) },
     { "/Game/Blueprints/Interactables/BP_GrabbableDoorHandle_Base.BP_GrabbableDoorHandle_Base_C:OnHandlePulled", OnDoorHandlePulled },
+
+    -- Ship crash at the start
+    { SHIP .. "OnHitEvent",                  OnShipEvent("ShipImpact", "hit") },
+    { SHIP .. "OnCrashIncoming",             OnShipEvent("ShipCrash", "crash") },
+    { SHIP .. "OnImpactIncomingBeforeFlare", OnShipEvent(nil, "impact incoming (before flare)") },
+    { SHIP .. "PlayHaptics",                 OnShipHaptics },
+
+    -- Debug: props shaking (ship crash at the start?)
+    { "/Game/Art/VFX/Assets/Physics_Assets/chain/BP_Shake_Controller.BP_Shake_Controller_C:StartShaking", OnShakeController("start") },
+    { "/Game/Art/VFX/Assets/Physics_Assets/chain/BP_Shake_Controller.BP_Shake_Controller_C:TriggerShake", OnShakeController("trigger") },
 
     -- Explosions
     { "/Game/Art/Env/Props/Barrels/BP_BarrelExplosive.BP_BarrelExplosive_C:BndEvt__BP_BarrelExplosive_SVRDamageable_Simple_K2Node_ComponentBoundEvent_6_DamageDynamicSignature__DelegateSignature", OnBarrelDamage },
