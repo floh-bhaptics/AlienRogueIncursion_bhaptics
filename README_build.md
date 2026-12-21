@@ -20,6 +20,7 @@ Information for developers. To install the mod, see [README.md](README.md).
 | `dooropen_l`, `dooropen_r` | Door handle pulled down, on the hand holding it | 1.0 | – |
 | `shipimpact` | Crash sequence at the start: the asteroid hits the ship (`Ship_Motion2` director, `OnHitEvent`) | 1.0 | – |
 | `shipcrash` | Crash sequence at the start: the ship scrapes across a hill (`OnCrashIncoming`), and again when it crashes into the station (the game's controller rumble `HA_WakingUp_Crash`) | 1.0 | – |
+| `controllerhaptic_l`, `controllerhaptic_r` | The game rumbles a controller for something without its own effect (grabbing, buttons, terminals, collisions, footsteps when sprinting, ...). Rumbles that already have an effect (gun fire, damage, holster, door, heal, reload, facehugger, ship crash) are skipped, as is any rumble within 150 ms of another effect on that hand | 0.3 × the game's scale, 0.1 – 0.5 | – |
 | `camerashake` | The game shakes the camera (except gun fire and hits, which have their own effects) | 0.3 – 1.0 by the shake's scale | – |
 | `reload_l`, `reload_r` | A round, shell or magazine goes into the gun, on the hand holding the gun | 1.0 | – |
 | `lowammo_l`, `lowammo_r` | After a shot, when less than 20 % of a magazine is left (at least the last shot, and when empty) | 1.0 | – |

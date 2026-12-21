@@ -21,6 +21,7 @@ and in `ue4ss\Mods\mods.txt`, set everything except `AlienRogueIncursion_bhaptic
 - **Crouching, doors:** crouching and standing up, pulling a door handle
 - **The crash at the start:** the asteroid hit and the crash into the station
 - **Camera shakes:** when the game shakes the camera
+- **Controller rumble:** a mild effect on the hand for every small interaction the game rumbles the controller for
 - **Explosions:** barrels, grenades and mines, by distance and direction
 - **Holsters:** taking items out of and putting them back into the holsters on the hip and shoulders
 - **Item shelf:** opening the item shelf over the hand and taking something from it

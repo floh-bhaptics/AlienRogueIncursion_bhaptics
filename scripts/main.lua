@@ -63,6 +63,30 @@ local FACEHUGGER_SQUEEZE_MS = 1500  -- FacehuggerOnFace repeats this often while
 -- A tool effect (torch) is stopped when no shot came for this long
 local TOOL_STOP_MS = 350
 
+-- Mild ControllerHaptic_L/_R for every controller rumble of the game that has no
+-- effect of its own. Intensity: BASE times the game's scale for that rumble.
+local CONTROLLER_HAPTIC_BASE  = 0.3
+local CONTROLLER_HAPTIC_MIN   = 0.1
+local CONTROLLER_HAPTIC_MAX   = 0.5
+local CONTROLLER_HAPTIC_GAP   = 60    -- ms between two of them on the same hand
+local CONTROLLER_HAPTIC_QUIET = 150   -- ms after another hand effect of the mod: no extra rumble
+-- Rumbles that already have their own effect (matched against the start of the asset name)
+local CONTROLLER_HAPTIC_SKIP = {
+    "HA_GunFire_",          -- recoil
+    "HA_Damage", "HA_HeadImpact", "HA_Collision_Damage",   -- impact
+    "HA_StartHolster",      -- holster
+    "HA_HandlePulled",      -- door
+    "HA_MedInjector_OnInject",   -- heal
+    "HA_PulseRifle_LoadClip",    -- reload
+    "HA_Facehugger_", "HA_Curve_Facehugger_",   -- facehugger
+    "HA_WakingUp_",         -- ship crash
+}
+-- Factor on top of the game's scale, for rumbles that come very often
+local CONTROLLER_HAPTIC_FACTOR = {
+    HA_Sprint_Footstep = 0.5,
+    HA_MenuButtonHover = 0.5,
+}
+
 -- Camera shakes the game plays on the player's camera, by class name. Shakes that
 -- another effect already covers are skipped (gun fire, hits).
 local CAMERA_SHAKE_SKIP = { "GunFire", "OnHit", "XenoImpact" }
@@ -115,8 +139,15 @@ end
 -- lower case before they go to the SDK.
 
 -- Effect(name [, intensity, duration, angleX, offsetY])
+local lastHandEffect = { Left = -10000, Right = -10000 }   -- time of the last _L/_R effect
+
 local function Effect(eventName, intensity, duration, angleX, offsetY)
     intensity = intensity or 1.0
+    if not eventName:find("^ControllerHaptic") then
+        local now = os.clock() * 1000
+        if eventName:find("_L$") then lastHandEffect.Left = now end
+        if eventName:find("_R$") then lastHandEffect.Right = now end
+    end
     angleX    = (angleX or 0.0) % 360
     Debug("Effect %s (intensity %.2f, angle %.0f)", eventName, intensity, angleX)
     local reqId = bhaptics.play_param(eventName, 0, intensity, duration or 1.0, angleX, offsetY or 0.0)
@@ -949,6 +980,79 @@ local function OnShipHaptics(Context, InHaptics)
     Effect(eventName)
 end
 
+-- ─── Controller rumble ───────────────────────────────────────────────────────
+-- The game rumbles the controllers through a few static functions. Every rumble
+-- without an effect of its own plays a mild ControllerHaptic on that hand.
+-- Only rumbles started from blueprints come through here, not those from C++.
+
+local function HapticName(asset)
+    local path = PathOf(asset)
+    return path and path:match("([%w_]+)$") or nil
+end
+
+local function HapticSkipped(name)
+    for _, prefix in ipairs(CONTROLLER_HAPTIC_SKIP) do
+        if name:sub(1, #prefix) == prefix then return true end
+    end
+    return false
+end
+
+-- Scale from FSVRPlayHapticEffectArgs; 1.0 if it can't be read
+local function HapticScale(args)
+    local ran, scale = pcall(function() return args.Scale end)
+    if ran and type(scale) == "number" and scale > 0 then return scale end
+    return 1.0
+end
+
+local function ControllerHaptic(hand, asset, args, source)
+    if hand == nil or Player() == nil or IsDead() then return end
+    local name = HapticName(asset)
+    if name == nil then return end
+    if HapticSkipped(name) then
+        Debug("Controller rumble %s on %s (%s): has its own effect", name, hand, source)
+        return
+    end
+    local now = NowMs()
+    if now - lastHandEffect[hand] < CONTROLLER_HAPTIC_QUIET then return end
+    if Throttled("ControllerHaptic" .. hand, CONTROLLER_HAPTIC_GAP) then return end
+    local scale = HapticScale(args) * (CONTROLLER_HAPTIC_FACTOR[name] or 1.0)
+    local intensity = Clamp(CONTROLLER_HAPTIC_BASE * scale, CONTROLLER_HAPTIC_MIN, CONTROLLER_HAPTIC_MAX)
+    Debug("Controller rumble %s on %s (%s, scale %.2f)", name, hand, source, scale)
+    HandEffect("ControllerHaptic", hand, intensity)
+end
+
+-- ESVRHapticsDevice: 0 left controller, 1 right controller, 2 headset (ignored)
+local function OnPlayHapticEffect(Context, InFirst, InHapticEffect, InHapticDevice, InPlayArgs)
+    ControllerHaptic(HandOfSide(Get(InHapticDevice)), Get(InHapticEffect), Get(InPlayArgs), "device")
+end
+
+-- Hand of an interactor: its name ends in _Left/_Right, otherwise ask it
+local function HandOfInteractor(interactor)
+    local path = PathOf(interactor) or ""
+    if path:find("_Left$") then return "Left" end
+    if path:find("_Right$") then return "Right" end
+    if Call(interactor, "IsLeft") == true then return "Left" end
+    if Call(interactor, "IsRight") == true then return "Right" end
+    return nil
+end
+
+local function OnPlayForInteractor(Context, InInteractor, InHapticEffect, InPlayArgs)
+    ControllerHaptic(HandOfInteractor(Get(InInteractor)), Get(InHapticEffect), Get(InPlayArgs), "interactor")
+end
+
+-- An interactable rumbles every hand that holds it
+local function OnPlayForInteractable(Context, InInteractable, InHapticEffect, InPlayArgs)
+    local interactable = Get(InInteractable)
+    local path = PathOf(interactable)
+    if path == nil then return end
+    local asset, args = Get(InHapticEffect), Get(InPlayArgs)
+    for _, hand in ipairs(HANDS) do
+        local interactor = InteractorHand(hand)
+        local ran, held = pcall(function() return interactor.CurrentGripData.Interactable end)
+        if ran and PathOf(held) == path then ControllerHaptic(hand, asset, args, "interactable") end
+    end
+end
+
 -- ─── Explosions ──────────────────────────────────────────────────────────────
 
 local exploded = {}   -- path -> time, so one explosion plays once
@@ -1139,6 +1243,12 @@ local HOOKS = {
     { SHIP .. "OnHitEvent",                  OnShipEvent("ShipImpact", "hit") },
     { SHIP .. "OnCrashIncoming",             OnShipEvent("ShipCrash", "crash") },
     { SHIP .. "OnImpactIncomingBeforeFlare", OnShipEvent(nil, "impact incoming (before flare)") },
+    -- Controller rumble of the game
+    { "/Script/SVRHaptics.SVRHapticsStatics:PlayHapticEffect", OnPlayHapticEffect },
+    { "/Script/SVRHaptics.SVRHapticsStatics:PlayHapticEffectOnFirstLocalPlayerController", OnPlayHapticEffect },
+    { "/Script/SVRInteractionHaptics.SVRInteractionHapticsStatics:PlayHapticEffectForInteractor", OnPlayForInteractor },
+    { "/Script/SVRInteractionHaptics.SVRInteractionHapticsStatics:PlayHapticEffectForInteractable", OnPlayForInteractable },
+
     { SHIP .. "PlayHaptics",                 OnShipHaptics },
 
     -- Debug: props shaking (ship crash at the start?)
