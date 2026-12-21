@@ -15,7 +15,10 @@ Information for developers. To install the mod, see [README.md](README.md).
 | `heal` | Healed (med injector) | 1.0 | – |
 | `recoil_l`, `recoil_r` | Gun fired with one hand on it | revolver / shotgun 1.0, pistol 0.7, pulse rifle 0.6, smartgun 0.5 | – |
 | `recoiltwohanded_l`, `recoiltwohanded_r` | Gun fired with both hands on it | as above, × 0.6 for the supporting hand | – |
-| `torch_l`, `torch_r` | Plasma torch burning; repeats about every 250 ms, so the pattern should be about that long | 1.0 (0.6 for a supporting hand) | – |
+| `torch_l`, `torch_r` | Plasma torch burning; repeats about every 250 ms and is stopped 350 ms after the last shot | 1.0 (0.6 for a supporting hand) | – |
+| `crouch`, `uncrouch` | Crouching / standing up with the crouch button | 1.0 | – |
+| `dooropen_l`, `dooropen_r` | Door handle pulled down, on the hand holding it | 1.0 | – |
+| `camerashake` | The game shakes the camera (except gun fire and hits, which have their own effects) | 0.3 – 1.0 by the shake's scale | – |
 | `reload_l`, `reload_r` | A round, shell or magazine goes into the gun, on the hand holding the gun | 1.0 | – |
 | `lowammo_l`, `lowammo_r` | After a shot, when less than 20 % of a magazine is left (at least the last shot, and when empty) | 1.0 | – |
 | `holsterhip_l`, `holsterhip_r` | Item put into a holster below shoulder height | 1.0 | – |
@@ -77,6 +80,10 @@ Hooks are registered only once per game start. UE4SS finds them by the function'
 - **Item shelf:** `GA_OpenItemShelf_Left/_Right` (hand), `BP_InGameHUD_VR:ShowItemShelf` (shown), `BP_GrabSlot_Equippable_ItemShelf:OnGrabbed` (taken).
 - **Torch:** the plasma torch is a gun to the game; its shots play `torch_l/_r` instead of recoil (`TOOLS` in `main.lua`).
 - **Explosions:** the damage event of `BP_BarrelExplosive` (the hit that kills it), plus watching a hit barrel for its `FireDuration` + 3 s in case it goes off on its own; `BP_Tactical_Base:PlayExplosionEffects` and `BP_Concussion_Base:OnMineExploded` for concussion grenades and mines. The grenade launcher of the pulse rifle is not covered yet.
+- **Crouching:** `GA_Crouch:Crouch` / `UnCrouch` (the crouch button; crouching down for real plays nothing).
+- **Doors:** `BP_GrabbableDoorHandle_Base:OnHandlePulled`; the hand is the one holding the handle.
+- **Camera shakes:** the `ActiveShakes` list of every `CameraModifier_CameraShake`, checked every 50 ms; each new shake plays `camerashake`. The debug log names every shake, so ones that turn out to be noise can go into `CAMERA_SHAKE_SKIP`.
+- **Torch stop:** the torch has no "stopped" event, so its effect is stopped by request ID 350 ms after the last shot (`TOOL_STOP_MS`).
 - **Damage:** the damage events of `BP_PlayerPawn_Base` and `BP_PlayerPawn_VR` (both report every hit; the second is skipped). Direction from the `DamageCauser`, else the hit point, else the damage direction.
 - **Facehuggers:** `GA_Facehugger_Attack:AttachToHead` for fighting facehuggers, plus the distance of every facehugger to the head (50 cm), because the one in the nest is placed by the level.
 - **Nest:** `BP_PlayerWebbingAnchor` (`AnchorPlayer`, `ReleasePlayer`, `OnCompleteBreakout`, `IsPlayerAnchored`) for being stuck in the resin; `BP_QuestTrigger_ZulaChestbursterContractionVolume:OnTriggerBeginOverlap` for contractions, played after the volume's `SequenceStartDelay`.

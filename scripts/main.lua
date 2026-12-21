@@ -9,7 +9,7 @@
 local APP_ID  = "6b284fb7e496b30e88543a31"     -- from the bHaptics developer portal
 local API_KEY = "fMs0lHZ1mN7LUJSzUjX7"
 
-local MOD_VERSION = "0.2.0"   -- keep in sync with the release tag
+local MOD_VERSION = "0.3.0"   -- keep in sync with the release tag
 local MOD_TAG     = "[AlienRogueIncursion_bhaptics] "
 local DEBUG       = true      -- true: log every hook registration and every effect. Set to false for a release!
 
@@ -59,6 +59,15 @@ local LOW_AMMO_GAP_MS  = 400    -- automatic weapons: at most one LowAmmo effect
 local FACEHUGGER_TICK_MS   = 200
 local FACEHUGGER_ON_FACE   = 50     -- cm
 local FACEHUGGER_SQUEEZE_MS = 1500  -- FacehuggerOnFace repeats this often while it is on the face
+
+-- A tool effect (torch) is stopped when no shot came for this long
+local TOOL_STOP_MS = 350
+
+-- Camera shakes the game plays on the player's camera, by class name. Shakes that
+-- another effect already covers are skipped (gun fire, hits).
+local CAMERA_SHAKE_SKIP = { "GunFire", "OnHit", "XenoImpact" }
+local CAMERA_SHAKE_MIN  = 0.3   -- intensity range, from the shake's ShakeScale
+local CAMERA_SHAKE_MAX  = 1.0
 
 -- Explosions (barrels, concussion grenades and mines): full strength up to
 -- EXPLOSION_FULL_AT, then fading to EXPLOSION_MIN at EXPLOSION_MAX_DISTANCE, nothing beyond
@@ -114,6 +123,7 @@ local function Effect(eventName, intensity, duration, angleX, offsetY)
     if type(reqId) == "number" and reqId < 0 then
         LogOnce("Could not play '" .. eventName .. "' - does the event exist in the developer portal?")
     end
+    return reqId
 end
 
 local function Suffix(hand)
@@ -122,7 +132,16 @@ end
 
 local function HandEffect(eventName, hand, intensity)
     if hand == nil then return end
-    Effect(eventName .. Suffix(hand), intensity)
+    return Effect(eventName .. Suffix(hand), intensity)
+end
+
+-- Stops an effect that is still playing
+local function StopEffect(reqId, eventName)
+    if type(reqId) == "number" and reqId > 0 and bhaptics.stop then
+        pcall(bhaptics.stop, reqId)
+    elseif eventName and bhaptics.stop_by_event_id then
+        pcall(bhaptics.stop_by_event_id, string.lower(eventName))
+    end
 end
 
 -- ─── Connect to bHaptics Player ───────────────────────────────────────────────
@@ -467,6 +486,9 @@ local function OnHeal(Context, HealAmount)
     Effect("Heal")
 end
 
+-- Tool effects still playing: hand -> { reqId, event, last }
+local toolEffects = {}
+
 -- ─── Guns ─────────────────────────────────────────────────────────────────────
 
 local function AmmoSlot(gun)
@@ -509,6 +531,18 @@ local function CheckLowAmmo(gunPath, hand)
     HandEffect("LowAmmo", hand)
 end
 
+-- The torch reports no "stopped" event: its effect is cut off when the shots stop
+local function ToolTick()
+    local now = NowMs()
+    for hand, playing in pairs(toolEffects) do
+        if now - playing.last > TOOL_STOP_MS then
+            toolEffects[hand] = nil
+            StopEffect(playing.reqId, playing.event)
+            Debug("Stopped %s", playing.event)
+        end
+    end
+end
+
 local function OnGunFired(Context)
     local gun = Get(Context)
     local hands = HandsHolding(gun)
@@ -524,7 +558,10 @@ local function OnGunFired(Context)
     local eventName = tool or (#hands == 2 and "RecoilTwoHanded" or "Recoil")
     for _, hand in ipairs(hands) do
         local factor = hand == mainHand and 1 or RECOIL_OFF_HAND
-        HandEffect(eventName, hand, intensity * factor)
+        local reqId = HandEffect(eventName, hand, intensity * factor)
+        if tool then
+            toolEffects[hand] = { reqId = reqId, event = eventName .. Suffix(hand), last = NowMs() }
+        end
     end
 
     -- The ammo count drops right after the event
@@ -795,6 +832,84 @@ local function FacehuggerTick()
     end
 end
 
+-- ─── Crouching and doors ─────────────────────────────────────────────────────
+
+local function OnCrouch(crouching)
+    return function()
+        if IsDead() or Throttled("Crouch", 300) then return end
+        Effect(crouching and "Crouch" or "Uncrouch")
+    end
+end
+
+-- The player pulls a door handle down: the door opens
+local function OnDoorHandlePulled(Context)
+    local handle = Get(Context)
+    local hands = HandsHolding(handle)
+    Debug("Door handle pulled (%s)", #hands > 0 and table.concat(hands, ", ") or "no hand found")
+    if IsDead() or Throttled("DoorOpen", 500) then return end
+    if #hands == 0 then hands = { heldNow.Right == nil and "Right" or (heldNow.Left == nil and "Left" or "Right") } end
+    for _, hand in ipairs(hands) do HandEffect("DoorOpen", hand) end
+end
+
+-- ─── Camera shakes ───────────────────────────────────────────────────────────
+-- Every camera shake the game starts on the player's camera shows up in the
+-- ActiveShakes list of its CameraModifier_CameraShake. New entries play CameraShake.
+
+local shakeModifierPaths = {}
+local activeShakes = {}   -- shake instance path -> true
+
+local function FindShakeModifiers()
+    local paths = {}
+    for _, obj in ipairs(FindAllOf("CameraModifier_CameraShake") or {}) do
+        local path = PathOf(obj)
+        if path and not path:find("Default__", 1, true) and not path:find("PauseMenu", 1, true) then
+            paths[#paths + 1] = path
+        end
+    end
+    shakeModifierPaths = paths
+end
+
+local function ShakeSkipped(path)
+    for _, name in ipairs(CAMERA_SHAKE_SKIP) do
+        if path:find(name, 1, true) then return true end
+    end
+    return false
+end
+
+local function CameraShakeTick()
+    if #shakeModifierPaths == 0 then return end
+    local now = {}
+    local newShakes = {}
+    for _, modifierPath in ipairs(shakeModifierPaths) do
+        local modifier = StaticFindObject(modifierPath)
+        if IsValid(modifier) then
+            local ran, shakes = pcall(function() return modifier.ActiveShakes end)
+            if ran and shakes ~= nil then
+                pcall(function()
+                    shakes:ForEach(function(_, element)
+                        local info = element:get()
+                        local instance = info.ShakeInstance
+                        local path = PathOf(instance)
+                        if path then
+                            now[path] = true
+                            if not activeShakes[path] then newShakes[#newShakes + 1] = { path = path, instance = instance } end
+                        end
+                    end)
+                end)
+            end
+        end
+    end
+    activeShakes = now
+    for _, shake in ipairs(newShakes) do
+        local scale = Value(shake.instance, "ShakeScale")
+        Debug("Camera shake %s (scale %s)", shake.path, tostring(scale))
+        if not ShakeSkipped(shake.path) and not IsDead() and not Throttled("CameraShake", 300) then
+            local intensity = type(scale) == "number" and Clamp(scale, CAMERA_SHAKE_MIN, CAMERA_SHAKE_MAX) or CAMERA_SHAKE_MAX
+            Effect("CameraShake", intensity)
+        end
+    end
+end
+
 -- ─── Explosions ──────────────────────────────────────────────────────────────
 
 local exploded = {}   -- path -> time, so one explosion plays once
@@ -975,6 +1090,11 @@ local HOOKS = {
     { "/Game/Player/VR/BP_ItemShelf.BP_ItemShelf_C:ShowWheel",                           OnShelfWheelShown },
     { "/Game/Player/BodySlot/BP_GrabSlot_Equippable_ItemShelf.BP_GrabSlot_Equippable_ItemShelf_C:OnGrabbed", OnShelfItemGrabbed },
 
+    -- Crouching, doors
+    { "/Game/Player/GA/GA_Crouch.GA_Crouch_C:Crouch",   OnCrouch(true) },
+    { "/Game/Player/GA/GA_Crouch.GA_Crouch_C:UnCrouch", OnCrouch(false) },
+    { "/Game/Blueprints/Interactables/BP_GrabbableDoorHandle_Base.BP_GrabbableDoorHandle_Base_C:OnHandlePulled", OnDoorHandlePulled },
+
     -- Explosions
     { "/Game/Art/Env/Props/Barrels/BP_BarrelExplosive.BP_BarrelExplosive_C:BndEvt__BP_BarrelExplosive_SVRDamageable_Simple_K2Node_ComponentBoundEvent_6_DamageDynamicSignature__DelegateSignature", OnBarrelDamage },
     { "/Game/Player/Equippables/Tacticals/BP_Tactical_Base.BP_Tactical_Base_C:PlayExplosionEffects",                 OnTacticalExplosion("grenade") },
@@ -1058,6 +1178,7 @@ local function UpdatePlayer()
     chestbursterPaths, chestburstPlayed = {}, {}
     anchored, contractionUntil = false, -10000
     exploded, watchedBarrels = {}, {}
+    activeShakes = {}
     if path == nil then
         Debug("Player gone, waiting for the next one.")
         return false
@@ -1078,7 +1199,7 @@ local function FindHolsteredItems()
     for _, className in ipairs(HOLSTERABLE) do
         for _, item in ipairs(FindAllOf(className) or {}) do
             local path = PathOf(item)
-            if path and items[path] == nil and IsHolstered(item) == true then
+            if path and items[path] == nil and not path:find("DESTROYED_", 1, true) and IsHolstered(item) == true then
                 items[path] = { holstered = true }
                 Debug("Watching %s in its holster", path)
             end
@@ -1090,6 +1211,7 @@ local function PollTick()
     if not UpdatePlayer() then return end
     RegisterAvailableHooks()
     FindHolsteredItems()
+    FindShakeModifiers()
     FindFacehuggers()
     FindNestActors()
 end
@@ -1125,5 +1247,7 @@ Loop("Hands",       HAND_TICK_MS,       HandTick)
 Loop("Facehugger",  FACEHUGGER_TICK_MS, FacehuggerTick)
 Loop("Chestburster", FACEHUGGER_TICK_MS, ChestbursterTick)
 Loop("Barrels",     100,                WatchBarrels)
+Loop("Tools",       50,                 ToolTick)
+Loop("CameraShake", 50,                 CameraShakeTick)
 
 Log("Version " .. MOD_VERSION .. " loaded" .. (DEBUG and " (debug logging on)" or "") .. ", waiting for the player...")
